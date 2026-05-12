@@ -1,10 +1,17 @@
 -- bin/fetch_data.lua
 local query_engine = require("bin.query")
 
-local function parse_query_json(content)
-  local where = content:match('"where"%s*:%s*"(.-)"') or ""
-  local orderby = content:match('"orderby"%s*:%s*"(.-)"') or ""
-  return { where = where, orderby = orderby }
+local function read_file(path)
+  local f = io.open(path, "r")
+  if not f then return nil end
+  local content = f:read("*a")
+  f:close()
+  return content
+end
+
+local function write_file(path, content)
+  local f = io.open(path, "w")
+  if f then f:write(content) f:close() end
 end
 
 local function run_fetch()
@@ -12,35 +19,33 @@ local function run_fetch()
   local f = loadfile(config_file)
   if not f then return end
   local config = f()
-  local target_base = config.target_path or "./target"
 
-  for _, conn in ipairs(config.connections) do
-    print("Fetching raw data for: " .. conn.name)
+  -- Tìm tất cả các file .query.json trong target
+  local p = io.popen("find " .. (config.target_path or "./target") .. " -name \"*.query.json\"")
+  for q_path in p:lines() do
+    local table_name = q_path:match(".*/(.*)%.query%.json$")
+    local conn_name = q_path:match("target/([^/]+)")
     
-    local p = io.popen("find " .. target_base .. "/" .. conn.name .. " -path \"*/query/*.json\"")
-    for q_path in p:lines() do
-      local table_name = q_path:match(".*/(.*)%.json$")
-      
-      -- 1. Read query config
-      local f_q = io.open(q_path, "r")
-      local q_content = f_q:read("*a")
-      f_q:close()
-      local q_config = parse_query_json(q_content)
-      
-      -- 2. Fetch raw JSON from DB
-      local raw_json = query_engine.fetch_raw_json(conn, table_name, q_config)
-      
-      -- 3. Save to data/*.json
-      local d_path = q_path:gsub("/query/", "/data/")
-      local f_d = io.open(d_path, "w")
-      if f_d then
-        f_d:write('{\n  "data": ' .. raw_json .. '\n}')
-        f_d:close()
-        print("  ✓ Saved raw data for " .. table_name)
-      end
+    -- Tìm connection config tương ứng
+    local conn
+    for _, c in ipairs(config.connections) do
+      if c.name == conn_name then conn = c break end
     end
-    p:close()
+
+    if conn then
+      print("Fetching data for: " .. conn_name .. " -> " .. table_name)
+      local content = read_file(q_path)
+      local where = content:match('"where"%s*:%s*"(.-)"') or ""
+      local orderby = content:match('"orderby"%s*:%s*"(.-)"') or ""
+      
+      local raw_json = query_engine.fetch_raw_json(conn, table_name, { where = where, orderby = orderby })
+      
+      -- Lưu vào file .data.json nằm cạnh file .query.json
+      local d_path = q_path:gsub("%.query%.json$", ".data.json")
+      write_file(d_path, '{\n  "data": ' .. raw_json .. '\n}')
+    end
   end
+  p:close()
 end
 
 run_fetch()

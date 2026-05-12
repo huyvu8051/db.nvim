@@ -17,15 +17,10 @@ end
 -- Simple JSON parser for objects/arrays
 local function parse_simple_json(content)
   if not content then return {} end
-  -- This is a very basic parser for our specific structure
-  local obj = {}
-  
-  -- Parse query config
   local where = content:match('"where"%s*:%s*"(.-)"')
   local orderby = content:match('"orderby"%s*:%s*"(.-)"')
   if where or orderby then return { where = where or "", orderby = orderby or "" } end
 
-  -- Parse table_struct columns
   local columns = {}
   for col_block in content:gmatch("{[^{}]+}") do
     local name = col_block:match('"name"%s*:%s*"(.-)"')
@@ -43,21 +38,23 @@ local function run_render()
   local config = f()
   local target_base = config.target_path or "./target"
 
-  local p = io.popen("find " .. target_base .. " -path \"*/data/*.json\"")
+  local p = io.popen("find " .. target_base .. " -name \"*.data.json\"")
   for d_path in p:lines() do
-    local table_name = d_path:match(".*/(.*)%.json$")
+    local base_path = d_path:gsub("%.data%.json$", "")
+    local table_name = d_path:match(".*/(.*)%.data%.json$")
+    
     print("Rendering table: " .. table_name)
     
     local raw_data_json = read_file(d_path)
-    local query_json = read_file(d_path:gsub("/data/", "/query/"))
-    local struct_json = read_file(d_path:gsub("/data/", "/table_struct/"))
+    local query_json = read_file(base_path .. ".query.json")
+    local struct_json = read_file(base_path .. ".struct.json")
     
     local query_config = parse_simple_json(query_json)
     local table_struct = parse_simple_json(struct_json)
     
     local grid = formatter.format(raw_data_json, table_struct, query_config)
     
-    local v_path = d_path:gsub("/data/", "/tables/"):gsub("%.json$", ".md")
+    local v_path = base_path .. ".db.md"
     write_file(v_path, "# Table: " .. table_name .. "\n\n" .. grid)
   end
   p:close()

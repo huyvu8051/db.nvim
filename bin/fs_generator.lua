@@ -42,28 +42,28 @@ end
 M.generate = function(target_base, conn_name, conn_type, metadata)
   for _, schema in ipairs(metadata.schemas) do
     local base = target_base .. "/" .. conn_name .. "/" .. schema.name
-    mkdir_p(base .. "/tables")
-    mkdir_p(base .. "/query")
-    mkdir_p(base .. "/data")
-    mkdir_p(base .. "/table_struct")
+    mkdir_p(base) -- Tạo folder schema, không tạo subfolder nữa
 
     for _, t in ipairs(schema.tables) do
       -- 1. View file (Markdown)
-      write_file(base .. "/tables/" .. t.name .. ".md", "# Table: " .. t.name .. "\n")
+      write_file(base .. "/" .. t.name .. ".db.md", "# Table: " .. t.name .. "\n")
       
       -- 2. Query config
-      write_file(base .. "/query/" .. t.name .. ".json", '{\n  "query": {\n    "where": "",\n    "orderby": ""\n  }\n}')
+      write_file(base .. "/" .. t.name .. ".query.json", '{\n  "query": {\n    "where": "",\n    "orderby": ""\n  }\n}')
       
       -- 3. Raw Data placeholder
-      write_file(base .. "/data/" .. t.name .. ".json", '{"data": []}')
+      write_file(base .. "/" .. t.name .. ".data.json", '{"data": []}')
+
+      -- 4. Mutation placeholder
+      write_file(base .. "/" .. t.name .. ".modify.json", '{"mutations": []}')
       
-      -- 3. Table Structure (Structured JSON)
+      -- 5. Table Structure (Structured JSON)
       local struct_data = {
         name = t.name,
         type = conn_type,
         columns = t.columns
       }
-      write_file(base .. "/table_struct/" .. t.name .. ".json", encode_json(struct_data))
+      write_file(base .. "/" .. t.name .. ".struct.json", encode_json(struct_data))
     end
   end
 end
