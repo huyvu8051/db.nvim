@@ -57,12 +57,82 @@ function M.handle_db_file(bufnr, file_path)
     vim.cmd("resize 10")
   end, opts)
 
-  -- PAGING KEYMAPS (Trigger Fetch thay vì chỉ Render)
+  -- PAGING
   vim.keymap.set("n", "<leader>lh", function() M.update_paging_and_fetch(bufnr, file_path, "first") end, opts)
   vim.keymap.set("n", "<leader>lk", function() M.update_paging_and_fetch(bufnr, file_path, "prev") end, opts)
   vim.keymap.set("n", "<leader>lj", function() M.update_paging_and_fetch(bufnr, file_path, "next") end, opts)
   vim.keymap.set("n", "<leader>ll", function() M.update_paging_and_fetch(bufnr, file_path, "last") end, opts)
   vim.keymap.set("n", "<leader>lps", function() M.set_page_size(file_path) end, opts)
+  
+  -- <leader>lo: Order By
+  vim.keymap.set("n", "<leader>lo", function() M.open_order_by_selector(file_path) end, opts)
+end
+
+function M.open_order_by_selector(file_path)
+  local base_dir = vim.fn.fnamemodify(file_path, ":p:h")
+  local table_name = vim.fn.fnamemodify(file_path, ":t"):gsub("%.db%.md$", "")
+  local struct_path = base_dir .. "/" .. table_name .. ".struct.json"
+  local query_json_path = base_dir .. "/" .. table_name .. ".query.json"
+
+  local struct_raw = io.open(struct_path, "r"):read("*a")
+  local query_raw = io.open(query_json_path, "r"):read("*a")
+  
+  local col_names = {}
+  for col_name in struct_raw:gmatch('"name"%s*:%s*"(.-)"') do table.insert(col_names, col_name) end
+  
+  local current_orderby = query_raw:match('"orderby"%s*:%s*"(.-)"') or ""
+  
+  local bufnr = vim.api.nvim_create_buf(false, true)
+  local render_lines = function()
+    local lines = {}
+    for _, col in ipairs(col_names) do
+      local checkbox = (current_orderby:match(col .. " DESC")) and "[x]" or "[ ]"
+      table.insert(lines, string.format("%s %s", checkbox, col))
+    end
+    vim.api.nvim_buf_set_option(bufnr, "modifiable", true)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    vim.api.nvim_buf_set_option(bufnr, "modifiable", false)
+  end
+  render_lines()
+  
+  local width = 40
+  local height = math.min(#col_names, 15)
+  local win = vim.api.nvim_open_win(bufnr, true, {
+    relative = "editor", row = math.floor((vim.opt.lines:get() - height) / 2), col = math.floor((vim.opt.columns:get() - width) / 2),
+    width = width, height = height, border = "double", title = " Multi-Sort (Space: Toggle, Enter: Apply) ", title_pos = "center"
+  })
+
+  -- Toggle Sort Item
+  local toggle_sort = function()
+    local line = vim.api.nvim_get_current_line()
+    local col = line:match("%] (.*)$")
+    if not col then return end
+    
+    if current_orderby:match(col .. " DESC") then
+      -- Remove from orderby
+      local pattern = col .. " DESC,?%s*"
+      current_orderby = current_orderby:gsub(pattern, ""):gsub(",%s*$", "")
+    else
+      -- Add to orderby
+      if current_orderby == "" then current_orderby = col .. " DESC"
+      else current_orderby = current_orderby .. ", " .. col .. " DESC" end
+    end
+    render_lines()
+  end
+
+  -- Apply Final Sort
+  local apply_final = function()
+    local new_query = query_raw:gsub('"orderby"%s*:%s*"(.-)"', '"orderby": "' .. current_orderby .. '"')
+    local f_w = io.open(query_json_path, "w")
+    if f_w then f_w:write(new_query) f_w:close() end
+    vim.api.nvim_win_close(win, true)
+    M.confirm_and_fetch(vim.fn.bufnr(file_path), file_path)
+  end
+
+  vim.keymap.set("n", "<Space>", toggle_sort, { buffer = bufnr })
+  vim.keymap.set("n", "<CR>", apply_final, { buffer = bufnr })
+  vim.keymap.set("n", "q", function() vim.api.nvim_win_close(win, true) end, { buffer = bufnr })
+  vim.keymap.set("n", "<Esc>", function() vim.api.nvim_win_close(win, true) end, { buffer = bufnr })
 end
 
 function M.update_paging_and_fetch(bufnr, file_path, action)
@@ -73,18 +143,14 @@ function M.update_paging_and_fetch(bufnr, file_path, action)
   f:close()
   local limit = tonumber(content:match('"limit"%s*:%s*(%d+)') or "100")
   local offset = tonumber(content:match('"offset"%s*:%s*(%d+)') or "0")
-
   if action == "first" then offset = 0
   elseif action == "prev" then offset = math.max(0, offset - limit)
   elseif action == "next" then offset = offset + limit
   elseif action == "last" then offset = offset + (limit * 5) end
-
   local new_content = content:gsub('"limit"%s*:%s*%d+', '"limit": ' .. limit)
   new_content = new_content:gsub('"offset"%s*:%s*%d+', '"offset": ' .. offset)
   local f_w = io.open(query_json_path, "w")
   if f_w then f_w:write(new_content) f_w:close() end
-  
-  -- Sau khi cập nhật query.json, gọi Fetch ngay lập tức
   M.confirm_and_fetch(bufnr, file_path)
 end
 
@@ -101,7 +167,6 @@ function M.set_page_size(file_path)
       local new_content = content:gsub('"limit"%s*:%s*%d+', '"limit": ' .. new_limit)
       local f_w = io.open(query_json_path, "w")
       if f_w then f_w:write(new_content) f_w:close() end
-      -- Trigger fetch
       M.confirm_and_fetch(vim.fn.bufnr(file_path), file_path)
     end
   end)
@@ -113,23 +178,17 @@ function M.confirm_and_fetch(bufnr, file_path)
   local p = io.popen("ls " .. dir .. "/" .. table_name .. ".modify.* 2>/dev/null")
   local has_modifications = p:read("*a") ~= ""
   p:close()
-
   local perform_fetch = function()
     if has_modifications then os.execute("rm " .. dir .. "/" .. table_name .. ".modify.* 2>/dev/null") end
     local config_files = vim.fs.find({ "db_config.lua" }, { path = dir, upward = true })
     if #config_files > 0 then
       local project_root = vim.fn.fnamemodify(config_files[1], ":p:h")
       local cmd = string.format("cd %s && export LUA_PATH='./?.lua;;' && lua bin/fetch_data.lua %s", project_root, table_name)
-      vim.fn.jobstart(cmd, {
-        on_exit = function(_, exit_code)
-          if exit_code == 0 then M.trigger_refresh(bufnr, file_path) end
-        end
-      })
+      vim.fn.jobstart(cmd, { on_exit = function(_, exit_code) if exit_code == 0 then M.trigger_refresh(bufnr, file_path) end end })
     end
   end
-
   if has_modifications then
-    local choice = vim.fn.confirm("Discard changes and fetch new page?", "&Yes\n&No", 2)
+    local choice = vim.fn.confirm("Discard changes and fetch new data?", "&Yes\n&No", 2)
     if choice == 1 then perform_fetch() end
   else perform_fetch() end
 end
