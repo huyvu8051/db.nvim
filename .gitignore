@@ -1,1 +1,12 @@
-# target
+# Neovim & Lua
+.idea/
+.DS_Store
+*.swp
+*.tmp
+
+# Project Specific
+target/
+scratch/
+db_config.lua
+test.db
+test.md
