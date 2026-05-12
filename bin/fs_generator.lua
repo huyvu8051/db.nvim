@@ -1,71 +1,88 @@
 -- bin/fs_generator.lua
-local M = {}
-
-local function mkdir_p(path)
-  os.execute("mkdir -p " .. path)
+local function read_config()
+  local f = loadfile("db_config.lua")
+  if not f then return nil end
+  return f()
 end
 
-local function write_file(path, content)
-  local f = io.open(path, "w")
-  if f then f:write(content) f:close() end
+local function exec_psql(conn_cmd, query)
+  -- Chạy psql với mode output JSON hoặc CSV để dễ parse
+  -- Ở đây tôi dùng json_agg để lấy kết quả chuẩn
+  local full_query = string.format("SELECT json_agg(t) FROM (%s) t;", query)
+  local cmd = string.format('%s -t -c "%s"', conn_cmd, full_query:gsub('"', '\\"'))
+  local p = io.popen(cmd)
+  if not p then return nil end
+  local res = p:read("*a")
+  p:close()
+  return res
 end
 
--- Simple JSON encoder for structured data
-local function encode_json(obj, indent)
-  indent = indent or ""
-  local next_indent = indent .. "  "
-  local t = type(obj)
-  
-  if t == "table" then
-    local is_array = #obj > 0
-    local parts = {}
-    if is_array then
-      for _, v in ipairs(obj) do
-        table.insert(parts, next_indent .. encode_json(v, next_indent))
+local function run_generator()
+  local config = read_config()
+  if not config then print("Error: config not found") return end
+
+  local target_root = config.target_path .. "/" .. config.project_name
+  os.execute("mkdir -p " .. target_root)
+
+  for _, schema in ipairs(config.schemas) do
+    local schema_path = target_root .. "/" .. schema
+    os.execute("mkdir -p " .. schema_path)
+
+    print("Scanning schema: " .. schema)
+    
+    -- QUERY LẤY DANH SÁCH BẢNG VÀ CỘT (Metadata)
+    local metadata_query = [[
+      SELECT 
+        table_name,
+        json_agg(json_build_object(
+          'name', column_name,
+          'type', data_type,
+          'pk', (
+            SELECT count(*) > 0 
+            FROM information_schema.key_column_usage kcu
+            JOIN information_schema.table_constraints tc ON kcu.constraint_name = tc.constraint_name
+            WHERE tc.constraint_type = 'PRIMARY KEY' 
+              AND kcu.table_name = c.table_name 
+              AND kcu.column_name = c.column_name
+          )
+        )) as columns
+      FROM information_schema.columns c
+      WHERE table_schema = ']] .. schema .. [['
+      GROUP BY table_name
+    ]]
+
+    local res_json = exec_psql(config.conn_cmd, metadata_query)
+    if res_json and res_json ~= "" then
+      -- Parse JSON đơn giản (vì cấu hình metadata thường không quá lớn)
+      -- Lưu ý: Trong thực tế bạn có thể dùng cjson nếu có cài đặt
+      for table_name, cols_json in res_json:gmatch('"table_name"%s*:%s*"(.-)"%s*,%s*"columns"%s*:%s*(%[.-%])') do
+        print("  Generating files for table: " .. table_name)
+        
+        -- Viết file .struct.json
+        local struct_file = io.open(schema_path .. "/" .. table_name .. ".struct.json", "w")
+        if struct_file then
+          struct_file:write('{\n  "columns": ' .. cols_json .. '\n}')
+          struct_file:close()
+        end
+
+        -- Viết file .query.json mặc định
+        local q_file_path = schema_path .. "/" .. table_name .. ".query.json"
+        local f_q = io.open(q_file_path, "r")
+        if not f_q then
+          local f_w = io.open(q_file_path, "w")
+          f_w:write('{\n  "query": {\n    "limit": 100,\n    "offset": 0,\n    "orderby": ""\n  }\n}')
+          f_w:close()
+        else f_q:close() end
+
+        -- Tạo file .db.md trống để Neovim nhận diện
+        local md_file = io.open(schema_path .. "/" .. table_name .. ".db.md", "a")
+        if md_file then md_file:close() end
       end
-      return "[\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "]"
     else
-      for k, v in pairs(obj) do
-        table.insert(parts, next_indent .. '"' .. k .. '": ' .. encode_json(v, next_indent))
-      end
-      return "{\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "}"
-    end
-  elseif t == "string" then
-    return '"' .. obj:gsub('"', '\\"'):gsub('\n', '\\n') .. '"'
-  elseif t == "boolean" or t == "number" then
-    return tostring(obj)
-  else
-    return "null"
-  end
-end
-
-M.generate = function(target_base, conn_name, conn_type, metadata)
-  for _, schema in ipairs(metadata.schemas) do
-    local base = target_base .. "/" .. conn_name .. "/" .. schema.name
-    mkdir_p(base) -- Tạo folder schema, không tạo subfolder nữa
-
-    for _, t in ipairs(schema.tables) do
-      -- 1. View file (Markdown)
-      write_file(base .. "/" .. t.name .. ".db.md", "# Table: " .. t.name .. "\n")
-      
-      -- 2. Query config
-      write_file(base .. "/" .. t.name .. ".query.json", '{\n  "query": {\n    "where": "",\n    "orderby": ""\n  }\n}')
-      
-      -- 3. Raw Data placeholder
-      write_file(base .. "/" .. t.name .. ".data.json", '{"data": []}')
-
-      -- 4. Mutation placeholder
-      write_file(base .. "/" .. t.name .. ".modify.json", '{"mutations": []}')
-      
-      -- 5. Table Structure (Structured JSON)
-      local struct_data = {
-        name = t.name,
-        type = conn_type,
-        columns = t.columns
-      }
-      write_file(base .. "/" .. t.name .. ".struct.json", encode_json(struct_data))
+      print("  No tables found or connection error.")
     end
   end
+  print("Done! FS structure generated from live database.")
 end
 
-return M
+run_generator()
