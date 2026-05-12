@@ -48,8 +48,8 @@ M.generate = function(target_base, conn_name, conn_type, metadata)
     mkdir_p(base .. "/table_struct")
 
     for _, t in ipairs(schema.tables) do
-      -- 1. View file
-      write_file(base .. "/tables/" .. t.name .. ".db", "-- Table: " .. t.name .. "\n")
+      -- 1. View file (Markdown)
+      write_file(base .. "/tables/" .. t.name .. ".md", "# Table: " .. t.name .. "\n")
       
       -- 2. Query config
       write_file(base .. "/query/" .. t.name .. ".json", '{\n  "query": {\n    "where": "",\n    "orderby": ""\n  }\n}')
