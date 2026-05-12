@@ -1,6 +1,0 @@
-
-
-
-```sql
-select * from test
-```
