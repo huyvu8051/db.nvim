@@ -1,15 +1,15 @@
-if vim.fn.has("nvim-0.5") ~= 1 then
-  return
-end
+-- plugin/db-browser.lua
+local handler = require("db-browser.handler")
 
-vim.api.nvim_create_user_command("DBBrowserOpen", function(opts)
-  require("db-browser").open_explorer(opts.args ~= "" and opts.args or nil)
-end, { nargs = "?" })
+-- Tự động kích hoạt khi mở file .db.md
+handler.setup_autocmd()
 
-vim.api.nvim_create_user_command("DBBrowserSync", function(opts)
-  if opts.args ~= "" then
-    require("db-browser").sync_connection(opts.args)
+-- Đăng ký lệnh thủ công nếu cần
+vim.api.nvim_create_user_command("DBBrowserReload", function()
+  local file = vim.api.nvim_buf_get_name(0)
+  if file:match("%.db%.md$") then
+    handler.handle_db_file(file)
   else
-    require("db-browser").sync_all()
+    vim.notify("Not a .db.md file", vim.log.levels.WARN)
   end
-end, { nargs = "?" })
+end, {})
